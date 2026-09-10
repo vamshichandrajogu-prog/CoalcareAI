@@ -68,15 +68,21 @@ function appShell() {
     let nav = user.role === 'Worker / Citizen' ? ['Dashboard', 'Report issue', 'Track complaints', 'Notifications'] : user.role === 'Administrator' ? ['Dashboard', 'Complaints', 'Administration', 'Notifications'] : ['Dashboard', 'Complaints', 'Analytics', 'Map monitor', 'Notifications'];
     document.querySelector('#root').innerHTML = `
     <div class="app">
-      <aside class="sidebar">
-        <div class="brand">CoalCare <span>AI</span></div>
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <div class="brand">CoalCare <span>AI</span></div>
+          <button class="mobile-menu-close" onclick="document.getElementById('sidebar').classList.remove('open')" aria-label="Close menu">✕</button>
+        </div>
         <div class="small" style="padding:0 10px 10px;color:#a9c6b1">${esc(user.name)}<br>${esc(user.role)}</div>
         <nav class="nav">${nav.map((x, i) => `<button class="${i ? '' : 'active'}" onclick="navigate('${x}')">${x}</button>`).join('')}</nav>
         <button class="logout" onclick="logout()">↪ Sign out</button>
       </aside>
       <main class="main">
         <div class="top">
-          <div><h1 id="pageTitle">Dashboard</h1><p id="subtitle">Live complaint overview</p></div>
+          <div class="top-title">
+            <button class="mobile-menu-btn" onclick="document.getElementById('sidebar').classList.add('open')" aria-label="Open menu">☰</button>
+            <div><h1 id="pageTitle">Dashboard</h1><p id="subtitle">Live complaint overview</p></div>
+          </div>
           <button class="bell" onclick="navigate('Notifications')">🔔 ${data.notifications.filter(n => n.userId === user.id && !n.read).length}</button>
         </div>
         <div id="view"></div>
@@ -164,6 +170,7 @@ function complaintTable(list) {
     return `<div class="table-wrap"><table><thead><tr><th>ID</th><th>Issue</th><th>Location</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody>${sortedList.map(c => `<tr class="row-prio-${c.priority}"><td>${c.id}</td><td>${esc(c.title)}</td><td>${c.location}</td><td>${priorityBadge(c.priority)}</td><td>${statusBadge(c.status)}</td><td><button class="row-action" onclick="details('${c.id}')">Open</button></td></tr>`).join('') || '<tr><td colspan="6">No complaints yet.</td></tr>'}</tbody></table></div>`;
 }
 function navigate(to) {
+    document.getElementById('sidebar')?.classList.remove('open');
     document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('active', b.textContent === to));
     document.querySelector('#pageTitle').textContent = to;
     document.querySelector('#subtitle').textContent = to === 'Dashboard' ? 'Live complaint overview' : '';
