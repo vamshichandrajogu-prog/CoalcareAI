@@ -2,7 +2,17 @@ let user = null, data = null, selected = null;
 let currentMap = null; // Store map instance to avoid re-initialization errors
 let charts = []; // Store chart instances
 
-const api = (url, method = 'GET', body) => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async r => { const x = await r.json(); if (!r.ok) throw new Error(x.error); return x });
+const statuses = ['Submitted', 'Under Review', 'Assigned', 'In Progress', 'Resolved'];
+async function api(url, method = 'GET', body) {
+    const token = sessionStorage.token;
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const response = await fetch(url, { method, headers, body: JSON.stringify(body) });
+    const result = await response.json();
+    if (response.status === 401 && token && token === sessionStorage.token) clearSession();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+}
 const esc = s => String(s || '').replace(/[&<>]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[x]));
 const statusBadge = s => `<span class="badge status-${s.replaceAll(' ', '-')}">${s}</span>`; const priorityBadge = s => `<span class="badge priority-${s}">${s}</span>`;
 
@@ -54,8 +64,9 @@ function loginScreen() {
             const res = await api('/api/login', 'POST', Object.fromEntries(f));
             user = res.user;
             sessionStorage.user = JSON.stringify(user);
+            sessionStorage.token = res.token;
             showToast('Logged in successfully');
-            load()
+            await load();
         } catch (x) {
             document.querySelector('#loginError').textContent = x.message
         }
@@ -106,6 +117,9 @@ const locationCoords = {
 };
 
 function renderMap(containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    if (!window.L) { container.textContent = 'Map unavailable. Check your connection.'; return; }
     if (currentMap) { currentMap.remove(); currentMap = null; }
     currentMap = L.map(containerId).setView([18.2, 80.0], 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -136,14 +150,14 @@ function dashboard() {
     <div class="cards">
       <div class="card"><div class="metric-label">Total complaints</div><div class="metric">${c.length}</div></div>
       <div class="card"><div class="metric-label">New / submitted</div><div class="metric">${n('Submitted')}</div></div>
-      <div class="card"><div class="metric-label">High priority</div><div class="metric">${c.filter(x => ['High', 'Critical'].includes(x.priority)).length}</div></div>
+      <div class="card"><div class="metric-label">Open high / critical</div><div class="metric">${c.filter(isUrgent).length}</div></div>
       <div class="card"><div class="metric-label">In progress</div><div class="metric">${n('In Progress')}</div></div>
       <div class="card"><div class="metric-label">Resolved</div><div class="metric">${n('Resolved')}</div></div>
     </div>
     <div class="content-grid">
       <section class="panel">
-        <h3>Recent complaints</h3>
-        ${complaintTable(c.slice(0, 6))}
+        <h3>Priority queue</h3>
+        ${complaintTable(c, 6)}
       </section>
       <section class="panel">
         <h3>Complaints by category</h3>
@@ -157,7 +171,10 @@ function dashboard() {
     </div>`;
     setTimeout(() => renderMap('dashboard-map'), 50);
 }
-function complaintTable(list) {
+function isUrgent(c) {
+    return c.status !== 'Resolved' && ['High', 'Critical'].includes(c.priority);
+}
+function complaintTable(list, limit = list.length) {
     const pWeight = { 'Critical': 4, 'High': 3, 'Medium': 2, 'Low': 1 };
     let sortedList = [...list].sort((a, b) => {
         let aResolved = a.status === 'Resolved' ? 1 : 0;
@@ -166,7 +183,7 @@ function complaintTable(list) {
         let pDiff = (pWeight[b.priority] || 0) - (pWeight[a.priority] || 0);
         if (pDiff !== 0) return pDiff;
         return new Date(b.createdAt) - new Date(a.createdAt);
-    });
+    }).slice(0, limit);
     return `<div class="table-wrap"><table><thead><tr><th>ID</th><th>Issue</th><th>Location</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody>${sortedList.map(c => `<tr class="row-prio-${c.priority}"><td>${c.id}</td><td>${esc(c.title)}</td><td>${c.location}</td><td>${priorityBadge(c.priority)}</td><td>${statusBadge(c.status)}</td><td><button class="row-action" onclick="details('${c.id}')">Open</button></td></tr>`).join('') || '<tr><td colspan="6">No complaints yet.</td></tr>'}</tbody></table></div>`;
 }
 function navigate(to) {
@@ -188,53 +205,83 @@ function report() {
       <h3>Report a mine-area issue</h3>
       <p class="small">Describe the problem naturally. CoalCare AI suggests a category and priority; you can review them before submitting.</p>
       <form id="reportForm">
-        <div class="form-row"><label>Issue title</label><input name="title" required placeholder="e.g., Damaged safety barrier"></div>
-        <div class="form-row"><label>Describe the issue</label><textarea name="description" required placeholder="Explain what happened, where, and whether workers are at risk."></textarea></div>
+        <div class="form-row"><label>Issue title</label><input name="title" required maxlength="160" placeholder="e.g., Damaged safety barrier"></div>
+        <div class="form-row"><label>Describe the issue</label><textarea name="description" required maxlength="5000" placeholder="Explain what happened, where, and whether workers are at risk."></textarea></div>
         <div class="form-row"><label>Mine location</label><select name="location">${data.locations.map(x => `<option>${x}</option>`).join('')}</select></div>
-        <div class="form-row"><label>Photo / video evidence (demo preview)</label><input name="evidence" type="file" accept="image/*,video/*"></div>
+        <div class="form-row"><label>Photo / video evidence (up to 5 MB)</label><input name="evidence" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm"></div>
         <button class="secondary" type="button" onclick="analyzeForm()">✨ Analyze with AI</button>
-        <div id="aiResult"></div>
+        <div id="aiResult" aria-live="polite"></div><p id="reportError" role="alert"></p>
         <button class="primary" type="submit">Submit complaint</button>
       </form>
     </section>`;
-    document.querySelector('#reportForm').onsubmit = submitComplaint
+    const form = document.querySelector('#reportForm');
+    form.onsubmit = submitComplaint;
+    form.elements.description.oninput = () => { form.querySelector('#aiResult').textContent = ''; };
 }
 async function analyzeForm() {
-    let reportForm = document.querySelector('#reportForm');
-    let f = new FormData(reportForm);
-    if (!f.get('description')) return;
-    let aiResult = document.querySelector('#aiResult');
-    aiResult.innerHTML = '<div class="ai-box loading">Analyzing context with Gemini AI...</div>';
+    const form = document.querySelector('#reportForm');
+    const description = form.elements.description.value.trim();
+    const result = form.querySelector('#aiResult');
+    if (!description) { result.textContent = 'Describe the issue first.'; return; }
+    const button = form.querySelector('.secondary');
+    button.disabled = true;
+    result.textContent = 'Analyzing complaint…';
     try {
-        let a = await api('/api/analyze', 'POST', { description: f.get('description') });
-        aiResult.innerHTML = `<div class="ai-box"><b>AI suggestion: ${a.category} • ${a.priority} priority</b><br><span class="small">${a.explanation}</span></div>`;
-        reportForm.dataset.ai = JSON.stringify(a)
-    } catch(e) {
-        aiResult.innerHTML = '<div class="ai-box">Analysis failed. Defaulting to standard processing.</div>';
+        const a = await api('/api/analyze', 'POST', { description });
+        if (description === form.elements.description.value.trim())
+            result.textContent = a.category + ' • ' + a.priority + ' priority — ' + a.explanation;
+    } catch (error) {
+        result.textContent = error.message;
+    } finally {
+        button.disabled = false;
     }
 }
+
+function readEvidence(file) {
+    if (!file?.size) return null;
+    if (file.size > 5 * 1024 * 1024) throw new Error('Choose a file up to 5 MB.');
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Cannot read file. Choose another file.'));
+        reader.readAsDataURL(file);
+    });
+}
+
 async function submitComplaint(e) {
     e.preventDefault();
-    let reportForm = document.querySelector('#reportForm');
-    let f = new FormData(reportForm);
-    let btn = reportForm.querySelector('.primary');
+    const form = e.target;
+    const btn = form.querySelector('.primary');
+    if (btn.disabled) return;
+    const errorBox = form.querySelector('#reportError');
+    errorBox.textContent = '';
     btn.disabled = true;
-    btn.textContent = "Submitting...";
-    
-    let a = reportForm.dataset.ai ? JSON.parse(reportForm.dataset.ai) : await api('/api/analyze', 'POST', { description: f.get('description') });
-    let evidence = null, file = f.get('evidence');
-    if (file?.size) evidence = await new Promise(r => { let reader = new FileReader(); reader.onload = () => r(reader.result); reader.readAsDataURL(file) });
-    let c = await api('/api/complaints', 'POST', { title: f.get('title'), description: f.get('description'), location: f.get('location'), category: a.category, priority: a.priority, evidence, reporterId: user.id, reporterName: user.name });
-    showToast('Complaint submitted successfully');
-    document.querySelector('#view').innerHTML = `<section class="panel fade-in"><h3>Complaint submitted successfully</h3><div class="notice">Your complaint ID is <b>${c.id}</b>. The official team has been notified.</div><p><b>AI assessment:</b> ${c.category}, ${c.priority} priority</p><button class="primary" onclick="details('${c.id}')">View complaint</button></section>`
+    btn.textContent = 'Submitting…';
+    try {
+        const { title, description, location, evidence } = Object.fromEntries(new FormData(form));
+        const attachment = await readEvidence(evidence);
+        if (!form.isConnected) return;
+        const c = await api('/api/complaints', 'POST', { title, description, location, evidence: attachment });
+        if (user?.id !== c.reporterId) return;
+        data.complaints.unshift(c);
+        showToast('Complaint submitted: ' + c.id);
+        if (!form.isConnected) return;
+
+        document.querySelector('#view').innerHTML = `<section class="panel fade-in"><h3>Complaint submitted successfully</h3><div class="notice">Your complaint ID is <b>${c.id}</b>. The official team has been notified.</div><p><b>AI assessment:</b> ${c.category}, ${c.priority} priority</p><button class="primary" onclick="details('${c.id}')">View complaint</button></section>`
+    } catch (error) {
+        errorBox.textContent = error.message;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Submit complaint';
+    }
 }
 window.applyFilters = () => {
-    let q = document.getElementById('searchFilter').value.toLowerCase();
+    let q = document.getElementById('searchFilter').value.trim().toLowerCase();
     let s = document.getElementById('statusFilter').value;
     let p = document.getElementById('priorityFilter').value;
     let cat = document.getElementById('categoryFilter').value;
     let filtered = mine().filter(x => {
-        if (q && !x.title.toLowerCase().includes(q) && !x.description.toLowerCase().includes(q)) return false;
+        if (q && ![x.id, x.title, x.description, x.location].some(value => value.toLowerCase().includes(q))) return false;
         if (s && x.status !== s) return false;
         if (p && x.priority !== p) return false;
         if (cat && x.category !== cat) return false;
@@ -247,7 +294,7 @@ function complaints() {
       <div class="filter-bar">
         <h3>${user.role === 'Worker / Citizen' ? 'My complaints' : 'All complaints'}</h3>
         <div class="filters">
-            <input type="text" id="searchFilter" placeholder="Search title or description..." oninput="applyFilters()">
+            <input type="text" id="searchFilter" placeholder="Search ID, title, description or mine…" oninput="applyFilters()">
             <select id="statusFilter" onchange="applyFilters()"><option value="">All Statuses</option>${['Submitted','Under Review','Assigned','In Progress','Resolved'].map(x=>`<option>${x}</option>`).join('')}</select>
             <select id="priorityFilter" onchange="applyFilters()"><option value="">All Priorities</option>${['Critical','High','Medium','Low'].map(x=>`<option>${x}</option>`).join('')}</select>
             <select id="categoryFilter" onchange="applyFilters()"><option value="">All Categories</option>${data.categories.map(x=>`<option>${x}</option>`).join('')}</select>
@@ -267,8 +314,10 @@ function details(id) {
         <h3>${esc(selected.title)}</h3>
         <p>${esc(selected.description)}</p>
         <p>${priorityBadge(selected.priority)} ${statusBadge(selected.status)} <span class="badge">${selected.category}</span></p>
-        <p class="small"><b>Location:</b> ${selected.location} &nbsp; <b>Assigned:</b> ${selected.assignedTo}<br><b>Reported by:</b> ${selected.reporterName} • ${new Date(selected.createdAt).toLocaleString()}</p>
-        ${selected.evidence ? `<img class="evidence" src="${selected.evidence}" alt="Uploaded evidence">` : '<p class="small">No evidence file uploaded.</p>'}
+        <p class="small"><b>Location:</b> ${selected.location} &nbsp; <b>Assigned:</b> ${selected.assignedTo}<br><b>Reported by:</b> ${esc(selected.reporterName)} • ${new Date(selected.createdAt).toLocaleString()}</p>
+        ${!selected.evidence ? '<p class="small">No evidence file uploaded.</p>' :
+            selected.evidence.startsWith('data:video/') ? '<video class="evidence" controls preload="metadata"></video>' :
+            '<img class="evidence" alt="Uploaded evidence">'}
         <div class="ai-box"><b>AI assessment</b><br>${esc(selected.aiExplanation)}<br><span class="small">Officials may change the suggested category or priority.</span></div>
         ${official ? officialControls() : ''}
       </section>
@@ -278,10 +327,11 @@ function details(id) {
         <h3>Remarks</h3>
         ${selected.remarks.map(r => `<div class="notice"><b>${esc(r.by)}</b><br>${esc(r.text)}<br><span class="small">${new Date(r.at).toLocaleString()}</span></div>`).join('') || '<p class="small">No progress remarks yet.</p>'}
       </section>
-    </div>`
+    </div>`;
+    if (selected.evidence) document.querySelector('#view .evidence').src = selected.evidence;
 }
 function officialControls() {
-    let statuses = ['Submitted', 'Under Review', 'Assigned', 'In Progress', 'Resolved'];
+
     return `<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
     <h3>Official action</h3>
     <form id="updateForm">
@@ -300,12 +350,21 @@ async function saveUpdate(e) {
     btn.disabled = true;
     btn.textContent = "Saving...";
     let b = Object.fromEntries(new FormData(updateForm));
-    b.by = user.name;
-    b.requesterRole = user.role;
-    await api('/api/complaints/' + selected.id, 'PATCH', b);
-    showToast('Update saved successfully');
-    await load();
-    details(selected.id)
+    const id = selected.id;
+    const label = 'Save update and notify worker';
+    try {
+        const updated = await api('/api/complaints/' + id, 'PATCH', b);
+        if (!updateForm.isConnected) return;
+        Object.assign(selected, updated);
+        showToast('Update saved successfully');
+        details(id);
+    } catch (error) {
+        showToast(error.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+    }
+
 }
 
 function renderCharts() {
@@ -315,15 +374,20 @@ function renderCharts() {
     let c = data.complaints;
     
     // Status Doughnut Chart
-    const statusCounts = ['Submitted', 'In Progress', 'Resolved'].map(s => c.filter(x => x.status === s).length);
+    if (!document.getElementById('statusChart')) return;
+    if (!window.Chart) {
+        document.getElementById('statusChart').parentElement.textContent = 'Charts unavailable. Check your connection.';
+        return;
+    }
+    const statusCounts = statuses.map(s => c.filter(x => x.status === s).length);
     const ctxStatus = document.getElementById('statusChart').getContext('2d');
     charts.push(new Chart(ctxStatus, {
         type: 'doughnut',
         data: {
-            labels: ['Submitted', 'In Progress', 'Resolved'],
+            labels: statuses,
             datasets: [{
                 data: statusCounts,
-                backgroundColor: ['#a96900', '#185e88', '#177245'],
+                backgroundColor: ['#a96900', '#7554a3', '#42838c', '#185e88', '#177245'],
                 borderWidth: 0
             }]
         },
@@ -388,7 +452,7 @@ function analytics() {
     </div>
     <section class="panel fade-in" style="margin-top:18px">
       <h3>Priority watchlist</h3>
-      ${complaintTable(c.filter(x => ['Critical', 'High'].includes(x.priority)))}
+      ${complaintTable(c.filter(isUrgent))}
     </section>
     <section class="panel fade-in" style="margin-top:18px">
       <h3>Department monitoring report</h3>
@@ -409,7 +473,7 @@ function mapMonitor() {
 function admin() {
     document.querySelector('#view').innerHTML = `
     <div class="admin-grid fade-in">
-      <section class="panel"><h3>Users</h3><p class="metric">${data.users.length}</p><p class="small">${data.users.map(u => `${u.name} — ${u.role}`).join('<br>')}</p></section>
+      <section class="panel"><h3>Users</h3><p class="metric">${data.users.length}</p><p class="small">${data.users.map(u => `${esc(u.name)} — ${u.role}`).join('<br>')}</p></section>
       <section class="panel"><h3>Complaint categories</h3><p>${data.categories.map(x => `<span class="badge">${x}</span>`).join(' ')}</p></section>
       <section class="panel"><h3>Responsible teams</h3><p>${data.teams.map(x => `<span class="badge">${x}</span>`).join(' ')}</p></section>
     </div>
@@ -427,12 +491,26 @@ function notifications() {
     </section>`;
     let unreadIds = n.filter(x => !x.read).map(x => x.id);
     if (unreadIds.length > 0) {
-        api('/api/notifications/read', 'PATCH', { ids: unreadIds }).catch(console.error);
-        n.forEach(x => x.read = true);
+        api('/api/notifications/read', 'PATCH', { ids: unreadIds }).then(() => {
+            n.forEach(x => x.read = true);
+            const bell = document.querySelector('.bell');
+            if (bell && data?.notifications.includes(n[0])) bell.textContent = '🔔 0';
+        }).catch(error => showToast(error.message));
+
     }
 }
-function logout() { sessionStorage.removeItem('user'); user = null; loginScreen() }
+function clearSession() {
+    sessionStorage.removeItem('user');
+    sessionStorage.removeItem('token');
+    user = data = selected = null;
+    loginScreen();
+}
+function logout() {
+    api('/api/logout', 'POST').catch(() => showToast('Signed out locally.'));
+    clearSession();
+}
 
 document.addEventListener('submit', e => { if (e.target.id === 'updateForm') { e.preventDefault(); saveUpdate(e) } });
 user = sessionStorage.user ? JSON.parse(sessionStorage.user) : null;
-user ? load() : loginScreen();
+if (user && sessionStorage.token) load().catch(error => { clearSession(); showToast(error.message); });
+else clearSession();
