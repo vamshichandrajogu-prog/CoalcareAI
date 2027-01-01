@@ -1,5 +1,3 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
-
 // Fallback legacy system if no API key is provided
 const categoryRules = [
   ['Safety', ['safety', 'barrier', 'gas', 'leak', 'fire', 'accident', 'hazard', 'collapse', 'helmet', 'ventilation', 'blast']],
@@ -27,11 +25,11 @@ function fallbackAnalyze(text = '') {
 async function analyzeComplaint(text = '') {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    console.warn("No GEMINI_API_KEY found. Falling back to rule-based AI.");
     return fallbackAnalyze(text);
   }
 
   try {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
 
@@ -48,7 +46,7 @@ async function analyzeComplaint(text = '') {
     JSON output only, no markdown formatting.
     `;
 
-    const result = await model.generateContent(prompt);
+    const result = await model.generateContent(prompt, { timeout: 10000 });
     const response = await result.response;
     let responseText = response.text().trim();
     
@@ -65,7 +63,7 @@ async function analyzeComplaint(text = '') {
     const validCategories = ["Safety", "Environment", "Worker Welfare", "Infrastructure"];
     const validPriorities = ["Critical", "High", "Medium", "Low"];
     
-    if (!validCategories.includes(aiResult.category) || !validPriorities.includes(aiResult.priority)) {
+    if (typeof aiResult.explanation !== 'string' || !aiResult.explanation.trim() || !validCategories.includes(aiResult.category) || !validPriorities.includes(aiResult.priority)) {
         throw new Error("AI returned invalid category or priority");
     }
 
@@ -76,7 +74,7 @@ async function analyzeComplaint(text = '') {
         confidence: aiResult.confidence
     };
   } catch (error) {
-    console.error("Gemini API Error:", error);
+    console.warn("Gemini unavailable. Using local classification.");
     return fallbackAnalyze(text);
   }
 }
